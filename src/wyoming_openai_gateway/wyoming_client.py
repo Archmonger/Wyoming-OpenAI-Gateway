@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.client import AsyncTcpClient
+from wyoming.error import Error
 from wyoming.event import Event
 from wyoming.info import Describe, Info
 from wyoming.tts import Synthesize, SynthesizeVoice
@@ -176,6 +177,11 @@ class WyomingStreamClient:
                     raise WyomingProtocolError(
                         "Wyoming server closed connection without returning a transcript"
                     )
+
+                if Error.is_type(event.type):
+                    err = Error.from_event(event)
+                    detail = f"{err.code}: {err.text}" if err.code else err.text
+                    raise WyomingProtocolError(f"Wyoming server error: {detail}")
 
                 if Transcript.is_type(event.type):
                     transcript = Transcript.from_event(event)

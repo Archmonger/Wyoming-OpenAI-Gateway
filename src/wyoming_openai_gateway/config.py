@@ -16,6 +16,12 @@ def _get_bool(key: str, default: str | bool = False) -> bool:
     return val in ("true", "1", "t", "yes")
 
 
+DEFAULT_STT_SAMPLE_RATE = 16000
+DEFAULT_STT_SAMPLE_WIDTH = 2
+DEFAULT_STT_CHANNELS = 1
+VALID_STT_SAMPLE_WIDTHS = (1, 2, 4)
+
+
 def _get_int(key: str, default: str | int | None) -> int | None:
     raw = os.environ.get(key)
     if raw is None:
@@ -66,6 +72,20 @@ def validate(settings: Settings) -> list[str]:
             "At least one speech service must be configured."
         )
 
+    if settings.stt_sample_rate <= 0:
+        errors.append(
+            f"STT_SAMPLE_RATE must be a positive integer, got {settings.stt_sample_rate}"
+        )
+    if settings.stt_sample_width not in VALID_STT_SAMPLE_WIDTHS:
+        errors.append(
+            f"STT_SAMPLE_WIDTH must be one of {VALID_STT_SAMPLE_WIDTHS} "
+            f"(bytes per sample), got {settings.stt_sample_width}"
+        )
+    if settings.stt_channels <= 0:
+        errors.append(
+            f"STT_CHANNELS must be a positive integer, got {settings.stt_channels}"
+        )
+
     return errors
 
 
@@ -77,6 +97,9 @@ class Settings:
     tts_port: int | None = None
     stt_host: str | None = None
     stt_port: int | None = None
+    stt_sample_rate: int = DEFAULT_STT_SAMPLE_RATE
+    stt_sample_width: int = DEFAULT_STT_SAMPLE_WIDTH
+    stt_channels: int = DEFAULT_STT_CHANNELS
     host: str = "0.0.0.0"
     port: int = 8555
     debug: bool = False
@@ -103,6 +126,9 @@ class Settings:
             tts_port=_get_int("TTS_PORT", None),
             stt_host=_get_str("STT_HOST"),
             stt_port=_get_int("STT_PORT", None),
+            stt_sample_rate=_get_int("STT_SAMPLE_RATE", DEFAULT_STT_SAMPLE_RATE),
+            stt_sample_width=_get_int("STT_SAMPLE_WIDTH", DEFAULT_STT_SAMPLE_WIDTH),
+            stt_channels=_get_int("STT_CHANNELS", DEFAULT_STT_CHANNELS),
             host=os.environ.get("HOST", "0.0.0.0"),
             port=_get_int("PORT", 8555),
             debug=_get_bool("DEBUG", False),

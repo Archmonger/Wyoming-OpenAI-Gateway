@@ -11,7 +11,12 @@ from fastapi.responses import Response, StreamingResponse
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 
 from .audio_utils import assemble_wav, create_wav_header
-from .config import Settings
+from .config import (
+    DEFAULT_STT_CHANNELS,
+    DEFAULT_STT_SAMPLE_RATE,
+    DEFAULT_STT_SAMPLE_WIDTH,
+    Settings,
+)
 from .errors import WyomingConnectionError, WyomingProtocolError
 from .openai_models import (
     SpeechRequest,
@@ -26,42 +31,64 @@ from .wyoming_client import WyomingStreamClient
 log = logging.getLogger(__name__)
 
 
-WYOMING_TARGET_RATE = 16000
-WYOMING_TARGET_WIDTH = 2
-WYOMING_TARGET_CHANNELS = 1
+WYOMING_TARGET_RATE = DEFAULT_STT_SAMPLE_RATE
+WYOMING_TARGET_WIDTH = DEFAULT_STT_SAMPLE_WIDTH
+WYOMING_TARGET_CHANNELS = DEFAULT_STT_CHANNELS
+
+_SAMPLE_WIDTH_TO_FORMAT: dict[int, miniaudio.SampleFormat] = {
+    1: miniaudio.SampleFormat.UNSIGNED8,
+    2: miniaudio.SampleFormat.SIGNED16,
+    4: miniaudio.SampleFormat.SIGNED32,
+}
 
 
 def _pcm_from_upload(
     file: UploadFile,
+    sample_rate: int = WYOMING_TARGET_RATE,
+    sample_width: int = WYOMING_TARGET_WIDTH,
+    channels: int = WYOMING_TARGET_CHANNELS,
 ) -> tuple[bytes, int, int, int]:
-    """Decode uploaded audio to raw PCM via miniaudio.
+    """Decode and resample uploaded audio to raw PCM via miniaudio.
 
     Returns (pcm_bytes, rate, width, channels).
 
     Supports WAV, MP3, FLAC, and other formats miniaudio can decode.
+    Defaults to the Wyoming ASR convention (16 kHz, 16-bit signed PCM, mono).
     """
+    output_format = _SAMPLE_WIDTH_TO_FORMAT.get(sample_width)
+    if output_format is None:
+        raise ValueError(
+            f"Unsupported sample_width={sample_width}; expected one of {tuple(_SAMPLE_WIDTH_TO_FORMAT)}"
+        )
+    if sample_rate <= 0:
+        raise ValueError(f"sample_rate must be a positive integer, got {sample_rate}")
+    if channels <= 0:
+        raise ValueError(f"channels must be a positive integer, got {channels}")
+
     raw = file.file.read()
 
     if not raw:
         log.warning("Uploaded file is empty")
-        return b"", WYOMING_TARGET_RATE, WYOMING_TARGET_WIDTH, WYOMING_TARGET_CHANNELS
+        return b"", sample_rate, sample_width, channels
 
     try:
         result = miniaudio.decode(
             raw,
-            output_format=miniaudio.SampleFormat.SIGNED16,
+            output_format=output_format,
+            nchannels=channels,
+            sample_rate=sample_rate,
         )
-        # result: DecodeResult with .samples (array('h')), .sample_rate, .nchannels
+        # result: DecodedSoundFile with .samples, .sample_rate, .sample_width, .nchannels
         pcm = result.samples.tobytes()
         log.debug(
-            "Decoded %s: %d Hz, 16-bit, %d ch, %d PCM bytes",
+            "Decoded %s: %d Hz, %d-bit, %d ch, %d PCM bytes",
             file.filename or "audio",
             result.sample_rate,
+            result.sample_width * 8,
             result.nchannels,
             len(pcm),
         )
-        # Return native sample rate — the Wyoming server handles resampling
-        return pcm, result.sample_rate, WYOMING_TARGET_WIDTH, result.nchannels
+        return pcm, result.sample_rate, result.sample_width, result.nchannels
     except Exception as e:
         raise HTTPException(
             status_code=400,
@@ -216,7 +243,12 @@ class OpenAIGateway:
             is_translation,
         )
 
-        pcm_bytes, rate, width, channels = _pcm_from_upload(file)
+        pcm_bytes, rate, width, channels = _pcm_from_upload(
+            file,
+            sample_rate=self._settings.stt_sample_rate,
+            sample_width=self._settings.stt_sample_width,
+            channels=self._settings.stt_channels,
+        )
 
         if not pcm_bytes:
             raise HTTPException(status_code=400, detail="No audio data received")

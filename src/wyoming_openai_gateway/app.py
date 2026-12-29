@@ -33,7 +33,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.tts_host and settings.tts_port:
             services.append(f"TTS at {settings.tts_host}:{settings.tts_port}")
         if settings.stt_host and settings.stt_port:
-            services.append(f"STT at {settings.stt_host}:{settings.stt_port}")
+            services.append(
+                f"STT at {settings.stt_host}:{settings.stt_port} "
+                f"({settings.stt_sample_rate} Hz, {settings.stt_sample_width * 8}-bit, {settings.stt_channels} ch)"
+            )
 
         log.info(
             "Starting Wyoming-OpenAI-Gateway v%s — Services: %s",
