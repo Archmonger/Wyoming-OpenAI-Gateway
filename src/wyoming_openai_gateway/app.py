@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -9,7 +10,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
 from . import __version__
 from .config import Settings
-from .errors import WyomingConnectionError
+from .errors import WyomingConnectionError, WyomingProtocolError
 from .gateway import OpenAIGateway
 from .openai_models import (
     SpeechRequest,
@@ -93,12 +94,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/readyz")
     async def readyz():
-        try:
-            async with WyomingStreamClient(settings.tts_host, settings.tts_port) as client:
-                await client.describe()
-            return {"status": "ready"}
-        except WyomingConnectionError as e:
-            raise HTTPException(status_code=503, detail=str(e))
+        configured_services: list[tuple[str, str, int]] = []
+        if settings.tts_host and settings.tts_port:
+            configured_services.append(("TTS", settings.tts_host, settings.tts_port))
+        if settings.stt_host and settings.stt_port:
+            configured_services.append(("STT", settings.stt_host, settings.stt_port))
+
+        if not configured_services:
+            raise HTTPException(status_code=503, detail="No Wyoming services configured")
+
+        async def _check_service(name: str, host: str, port: int) -> tuple[str, str | None]:
+            try:
+                async with WyomingStreamClient(host, port) as client:
+                    await client.describe()
+                return name, None
+            except (WyomingConnectionError, WyomingProtocolError) as e:
+                return name, str(e)
+
+        results = await asyncio.gather(
+            *(_check_service(name, host, port) for name, host, port in configured_services)
+        )
+        failures = [(name, err) for name, err in results if err is not None]
+        if failures:
+            detail = "; ".join(f"{name}: {err}" for name, err in failures)
+            raise HTTPException(status_code=503, detail=detail)
+
+        return {"status": "ready", "services": {name.lower(): "ready" for name, _ in results}}
 
     @app.get(f"{prefix}/voices")
     async def list_voices():

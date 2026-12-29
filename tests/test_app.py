@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
+
 import pytest
+from httpx import ASGITransport, AsyncClient
+from wyoming.event import Event, async_read_event, async_write_event
+from wyoming.info import Describe, Info
+
+from wyoming_openai_gateway.app import create_app
+from wyoming_openai_gateway.config import Settings
+
+_DEAD_PORT = 19999
 
 # Valid WAV: 16-bit mono 16000 Hz, 160 samples (10ms) of silence
 # Total file = 44 header + 320 data = 364 bytes
@@ -29,6 +40,33 @@ _WAV_SILENCE = (
 )
 
 
+@asynccontextmanager
+async def _fake_wyoming_server(*, respond_with: Event | None = None):
+    """Start a minimal loopback Wyoming TCP server for readiness checks."""
+
+    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            event = await async_read_event(reader)
+            if event is not None and Describe.is_type(event.type):
+                reply = respond_with if respond_with is not None else Info().event()
+                await async_write_event(reply, writer)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(_handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        yield port
+
+
+@asynccontextmanager
+async def _client_for(settings: Settings):
+    transport = ASGITransport(app=create_app(settings))
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+
+
 # ── Health / Readiness ──────────────────────────────────────────────────────────
 
 
@@ -47,6 +85,127 @@ async def test_readyz_no_wyoming(client):
     """Test the /readyz endpoint returns 503 when no Wyoming server."""
     response = await client.get("/readyz")
     assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "TTS:" in detail
+    assert "STT:" in detail
+
+
+@pytest.mark.asyncio
+async def test_readyz_stt_only_ready():
+    """Test /readyz succeeds when only STT is configured and reachable."""
+    async with _fake_wyoming_server() as stt_port:
+        settings = Settings(stt_host="127.0.0.1", stt_port=stt_port)
+        async with _client_for(settings) as ac:
+            response = await ac.get("/readyz")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "services": {"stt": "ready"}}
+
+
+@pytest.mark.asyncio
+async def test_readyz_stt_only_unreachable():
+    """Test /readyz returns 503 when only STT is configured and unreachable."""
+    settings = Settings(stt_host="127.0.0.1", stt_port=_DEAD_PORT)
+    async with _client_for(settings) as ac:
+        response = await ac.get("/readyz")
+    assert response.status_code == 503
+    assert "STT:" in response.json()["detail"]
+    assert "TTS:" not in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_readyz_tts_only_ready():
+    """Test /readyz succeeds when only TTS is configured and reachable."""
+    async with _fake_wyoming_server() as tts_port:
+        settings = Settings(tts_host="127.0.0.1", tts_port=tts_port)
+        async with _client_for(settings) as ac:
+            response = await ac.get("/readyz")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "services": {"tts": "ready"}}
+
+
+@pytest.mark.asyncio
+async def test_readyz_tts_only_unreachable():
+    """Test /readyz returns 503 when only TTS is configured and unreachable."""
+    settings = Settings(tts_host="127.0.0.1", tts_port=_DEAD_PORT)
+    async with _client_for(settings) as ac:
+        response = await ac.get("/readyz")
+    assert response.status_code == 503
+    assert "TTS:" in response.json()["detail"]
+    assert "STT:" not in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_readyz_both_ready():
+    """Test /readyz succeeds when both TTS and STT are configured and reachable."""
+    async with _fake_wyoming_server() as tts_port, _fake_wyoming_server() as stt_port:
+        settings = Settings(
+            tts_host="127.0.0.1",
+            tts_port=tts_port,
+            stt_host="127.0.0.1",
+            stt_port=stt_port,
+        )
+        async with _client_for(settings) as ac:
+            response = await ac.get("/readyz")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "services": {"tts": "ready", "stt": "ready"}}
+
+
+@pytest.mark.asyncio
+async def test_readyz_both_stt_down():
+    """Test /readyz returns 503 when TTS is reachable but STT is unreachable."""
+    async with _fake_wyoming_server() as tts_port:
+        settings = Settings(
+            tts_host="127.0.0.1",
+            tts_port=tts_port,
+            stt_host="127.0.0.1",
+            stt_port=_DEAD_PORT,
+        )
+        async with _client_for(settings) as ac:
+            response = await ac.get("/readyz")
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "STT:" in detail
+    assert "TTS:" not in detail
+
+
+@pytest.mark.asyncio
+async def test_readyz_both_tts_down():
+    """Test /readyz returns 503 when STT is reachable but TTS is unreachable."""
+    async with _fake_wyoming_server() as stt_port:
+        settings = Settings(
+            tts_host="127.0.0.1",
+            tts_port=_DEAD_PORT,
+            stt_host="127.0.0.1",
+            stt_port=stt_port,
+        )
+        async with _client_for(settings) as ac:
+            response = await ac.get("/readyz")
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "TTS:" in detail
+    assert "STT:" not in detail
+
+
+@pytest.mark.asyncio
+async def test_readyz_neither_configured():
+    """Test /readyz returns 503 when neither TTS nor STT is configured."""
+    async with _client_for(Settings()) as ac:
+        response = await ac.get("/readyz")
+    assert response.status_code == 503
+    assert "No Wyoming services configured" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_readyz_protocol_error():
+    """Test /readyz returns 503 when a Wyoming server returns an unexpected event."""
+    async with _fake_wyoming_server(respond_with=Event(type="unexpected")) as stt_port:
+        settings = Settings(stt_host="127.0.0.1", stt_port=stt_port)
+        async with _client_for(settings) as ac:
+            response = await ac.get("/readyz")
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "STT:" in detail
+    assert "Expected Info event" in detail
 
 
 # ── Voices ──────────────────────────────────────────────────────────────────────
