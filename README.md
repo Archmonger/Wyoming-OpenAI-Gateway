@@ -125,6 +125,9 @@ All configuration is done via environment variables:
 | `TTS_PORT` | *(none)* | Wyoming TTS server port (required if TTS_HOST is set) |
 | `STT_HOST` | *(none)* | Wyoming STT server hostname (omit to disable STT) |
 | `STT_PORT` | *(none)* | Wyoming STT server port (required if STT_HOST is set) |
+| `STT_SAMPLE_RATE` | `16000` | Target sample rate in Hz for decoded STT audio |
+| `STT_SAMPLE_WIDTH` | `2` | Target sample width in bytes for decoded STT audio (`1`, `2`, or `4`) |
+| `STT_CHANNELS` | `1` | Target channel count for decoded STT audio (`1` = mono, `2` = stereo) |
 | `HOST` | `0.0.0.0` | Gateway HTTP listen address |
 | `PORT` | `8555` | Gateway HTTP listen port |
 | `PREFIX` | `/v1` | API route prefix |
